@@ -18,6 +18,7 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "BME280_STM32.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
@@ -31,6 +32,8 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+#define ENVIRONMENT_PERIOD_MS 1000U
+#define ENVIRONMENT_RETRY_MS  2000U
 
 /* USER CODE END PD */
 
@@ -43,11 +46,19 @@
 ADC_HandleTypeDef hadc1;
 DMA_HandleTypeDef hdma_adc1;
 
+I2C_HandleTypeDef hi2c1;
+
 TIM_HandleTypeDef htim3;
 
 /* USER CODE BEGIN PV */
 uint16_t ADC_VAL[10];
 float value = 0;
+
+static float Temperature, Pressure, Humidity;
+static volatile int bme_status = -1;
+static uint8_t EnvironmentValid = 0;
+static volatile uint32_t bme_error_count = 0;
+static uint32_t last_environment_ms = 0;
 
 /* USER CODE END PV */
 
@@ -57,6 +68,7 @@ static void MX_GPIO_Init(void);
 static void MX_DMA_Init(void);
 static void MX_ADC1_Init(void);
 static void MX_TIM3_Init(void);
+static void MX_I2C1_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
@@ -87,6 +99,60 @@ void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc)
 {
 	value = map(average(ADC_VAL, 10), 0, 4095, 0, 100);
 }
+
+static void ConfigureEnvironment(void)
+ {
+     EnvironmentValid = 0;
+
+     bme_status = BME280_Config(
+         OSRS_2,
+         OSRS_16,
+         OSRS_1,
+         MODE_NORMAL,
+         T_SB_0p5,
+         IIR_16
+     );
+
+     if (bme_status != 0)
+     {
+         bme_error_count++;
+     }
+
+     last_environment_ms = HAL_GetTick();
+ }
+
+ static void UpdateEnvironment(uint32_t now)
+ {
+     if (bme_status != 0)
+     {
+         if ((uint32_t)(now - last_environment_ms) >= ENVIRONMENT_RETRY_MS)
+         {
+             ConfigureEnvironment();
+         }
+
+         return;
+     }
+
+     if ((uint32_t)(now - last_environment_ms) < ENVIRONMENT_PERIOD_MS)
+     {
+         return;
+     }
+
+     last_environment_ms = now;
+
+     bme_status = BME280_Measure(
+         &Temperature,
+         &Pressure,
+         &Humidity
+     );
+
+     EnvironmentValid = (bme_status == 0);
+
+     if (!EnvironmentValid)
+     {
+         bme_error_count++;
+     }
+ }
 
 /* USER CODE END 0 */
 
@@ -122,10 +188,16 @@ int main(void)
   MX_DMA_Init();
   MX_ADC1_Init();
   MX_TIM3_Init();
+  MX_I2C1_Init();
   /* USER CODE BEGIN 2 */
 
+  ConfigureEnvironment();
   HAL_ADC_Start_DMA(&hadc1, (uint32_t *)ADC_VAL, 10);
   HAL_TIM_Base_Start(&htim3);
+
+
+
+
 
   /* USER CODE END 2 */
 
@@ -136,6 +208,7 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+	UpdateEnvironment(HAL_GetTick());
   }
   /* USER CODE END 3 */
 }
@@ -247,6 +320,40 @@ static void MX_ADC1_Init(void)
 }
 
 /**
+  * @brief I2C1 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_I2C1_Init(void)
+{
+
+  /* USER CODE BEGIN I2C1_Init 0 */
+
+  /* USER CODE END I2C1_Init 0 */
+
+  /* USER CODE BEGIN I2C1_Init 1 */
+
+  /* USER CODE END I2C1_Init 1 */
+  hi2c1.Instance = I2C1;
+  hi2c1.Init.ClockSpeed = 100000;
+  hi2c1.Init.DutyCycle = I2C_DUTYCYCLE_2;
+  hi2c1.Init.OwnAddress1 = 0;
+  hi2c1.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
+  hi2c1.Init.DualAddressMode = I2C_DUALADDRESS_DISABLE;
+  hi2c1.Init.OwnAddress2 = 0;
+  hi2c1.Init.GeneralCallMode = I2C_GENERALCALL_DISABLE;
+  hi2c1.Init.NoStretchMode = I2C_NOSTRETCH_DISABLE;
+  if (HAL_I2C_Init(&hi2c1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN I2C1_Init 2 */
+
+  /* USER CODE END I2C1_Init 2 */
+
+}
+
+/**
   * @brief TIM3 Initialization Function
   * @param None
   * @retval None
@@ -320,6 +427,7 @@ static void MX_GPIO_Init(void)
 
   /* GPIO Ports Clock Enable */
   __HAL_RCC_GPIOA_CLK_ENABLE();
+  __HAL_RCC_GPIOB_CLK_ENABLE();
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 
