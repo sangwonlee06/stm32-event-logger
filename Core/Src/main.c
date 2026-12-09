@@ -18,10 +18,10 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
-#include "BME280_STM32.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "BME280_STM32.h"
 
 /* USER CODE END Includes */
 
@@ -53,12 +53,40 @@ TIM_HandleTypeDef htim3;
 /* USER CODE BEGIN PV */
 uint16_t ADC_VAL[10];
 float value = 0;
+static float THRESHOLD = 0;
 
 static float Temperature, Pressure, Humidity;
 static volatile int bme_status = -1;
 static uint8_t EnvironmentValid = 0;
 static volatile uint32_t bme_error_count = 0;
 static uint32_t last_environment_ms = 0;
+
+volatile uint32_t last_updated = 0;
+volatile float previous_reading = 0;
+float event_array[41];
+
+uint16_t history_buffer[20];
+int write_index = 0;
+int valid_count = 0;
+
+
+uint32_t crossing_time = 0;
+float recorded_temperature = 0;
+float recorded_threshold = 0;
+uint8_t temperature_valid = 0;
+
+
+
+volatile uint32_t button_request = 0;
+
+typedef enum
+{
+    DISARMED,
+    ARMED,
+    CAPTURING
+} RecorderState;
+
+RecorderState state = DISARMED;
 
 /* USER CODE END PV */
 
@@ -98,6 +126,25 @@ float average(const volatile uint16_t *values, size_t count)
 void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc)
 {
 	value = map(average(ADC_VAL, 10), 0, 4095, 0, 100);
+}
+
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
+{
+    static uint32_t last_press_ms = 0;
+
+    if (GPIO_Pin != USER_BUTTON_Pin)
+        return;
+
+    uint32_t now = HAL_GetTick();
+
+    if ((uint32_t)(now - last_press_ms) < 150U) // debouncing
+        return;
+
+    last_press_ms = now;
+
+    button_request = 1;
+
+
 }
 
 static void ConfigureEnvironment(void)
@@ -209,6 +256,42 @@ int main(void)
 
     /* USER CODE BEGIN 3 */
 	UpdateEnvironment(HAL_GetTick());
+	uint32_t now = HAL_GetTick();
+
+	if (now - last_updated >= 100u)
+	{
+		last_updated = now;
+		float current_reading = value;
+
+		if (state == ARMED)
+		{
+			if (previous_reading < THRESHOLD && THRESHOLD <= current_reading)
+			{
+				for (int i = 0; i < 20; i++ ) {
+					event_array[i] = history_buffer[(write_index + i) % 20];
+				}
+
+				event_array[20] = current_reading;
+
+				crossing_time = now;
+				recorded_threshold = THRESHOLD;
+				recorded_temperature = Temperature;
+				temperature_valid = EnvironmentValid;
+
+				state = CAPTURING;
+			}
+
+		}
+
+		history_buffer[write_index] = current_reading;
+
+		write_index = (write_index + 1) % 20;
+		if (valid_count < 20) valid_count++;
+
+		previous_reading = current_reading;
+	}
+
+
   }
   /* USER CODE END 3 */
 }
@@ -421,13 +504,25 @@ static void MX_DMA_Init(void)
   */
 static void MX_GPIO_Init(void)
 {
+  GPIO_InitTypeDef GPIO_InitStruct = {0};
   /* USER CODE BEGIN MX_GPIO_Init_1 */
 
   /* USER CODE END MX_GPIO_Init_1 */
 
   /* GPIO Ports Clock Enable */
+  __HAL_RCC_GPIOC_CLK_ENABLE();
   __HAL_RCC_GPIOA_CLK_ENABLE();
   __HAL_RCC_GPIOB_CLK_ENABLE();
+
+  /*Configure GPIO pin : USER_BUTTON_Pin */
+  GPIO_InitStruct.Pin = USER_BUTTON_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_IT_FALLING;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  HAL_GPIO_Init(USER_BUTTON_GPIO_Port, &GPIO_InitStruct);
+
+  /* EXTI interrupt init*/
+  HAL_NVIC_SetPriority(EXTI15_10_IRQn, 0, 0);
+  HAL_NVIC_EnableIRQ(EXTI15_10_IRQn);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 
